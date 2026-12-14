@@ -1,0 +1,82 @@
+# Runs the tests on Linux, macOS and Windows with Python 3.10 to 3.13, and the benchmark at a small size from the
+# installed package. It publishes and deploys nothing.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONIOENCODING: utf-8
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # numpy and scipy: every test, including the benchmark tests.
+  tests:
+    name: tests (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install numpy and scipy
+        run: python -m pip install numpy scipy
+      - name: Install the package from this tree
+        run: python -m pip install .
+      - name: Show what is installed
+        run: python -m pip list
+      - name: Every test (source tree)
+        run: python -I -m unittest discover -s tests -v
+      # -I keeps the checkout off sys.path, so this runs the installed copy. A small size keeps the step short;
+      # the step fails when the tables and the baseline disagree (exit code 1).
+      - name: Benchmark from the installed package (m = 20000; timings on shared runners mean little)
+        working-directory: ${{ runner.temp }}
+        run: python -I -m pauli_tables.bench --m 20000
+
+  # numpy only: the package must import and its tests must pass without scipy (the benchmark tests are skipped).
+  numpy-only:
+    name: numpy only (ubuntu-latest, Python 3.13)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install the package from this tree (pulls numpy)
+        run: python -m pip install .
+      - name: Show what is installed
+        run: python -m pip list
+      - name: Every test (benchmark tests skipped without scipy)
+        run: python -I -m unittest discover -s tests -v
+      - name: The benchmark explains that it needs scipy (exit code 2)
+        working-directory: ${{ runner.temp }}
+        run: |
+          set +e
+          python -I -m pauli_tables.bench > bench.txt 2>&1
+          code=$?
+          cat bench.txt
+          if [ "$code" -ne 2 ] || ! grep -q "needs scipy" bench.txt; then
+            echo "::error::expected exit code 2 and the scipy message, got exit $code"
+            exit 1
+          fi
